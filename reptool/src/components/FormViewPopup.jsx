@@ -6,6 +6,7 @@ import { CRS_STATUSES } from '../data/crsStatuses.js'
 import { ACCOUNT_TYPES } from '../data/accountTypes.js'
 import { ACCOUNT_NUMBER_TYPES } from '../data/accountNumberTypes.js'
 import InlineTransferField from './InlineTransferField.jsx'
+import { AH_FIRST_NAME, AH_LAST_NAME, isGrayableCol } from '../utils/columnRules.js'
 
 const COUNTRY_OPTIONS = COUNTRIES.map(c => ({ value: c.code, label: `${c.code} - ${c.name}` }))
 
@@ -19,6 +20,12 @@ const LIST_OPTIONS = {
 
 export default function FormViewPopup({ recordId, headers, initialValues, onSave, onClose }) {
   const [values, setValues] = useState(() => headers.map(h => initialValues[h] ?? ''))
+
+  const firstNameIdx = headers.indexOf(AH_FIRST_NAME)
+  const lastNameIdx = headers.indexOf(AH_LAST_NAME)
+  const isIndividual =
+    (firstNameIdx >= 0 && String(values[firstNameIdx] ?? '').trim() !== '') ||
+    (lastNameIdx >= 0 && String(values[lastNameIdx] ?? '').trim() !== '')
 
   function update(i, val) {
     setValues(v => { const next = [...v]; next[i] = val; return next })
@@ -43,10 +50,20 @@ export default function FormViewPopup({ recordId, headers, initialValues, onSave
           {headers.map((header, i) => {
             const editorType = FIELD_EDITOR_TYPES[header]
             const isCP = header.startsWith('CP ')
+            const isGrayed = isIndividual && isGrayableCol(header)
+            const grayedStyle = { background: '#f0f0f0', color: '#9ca3af', cursor: 'not-allowed' }
             return (
               <div key={i} className={`form-popup__field${isCP ? ' form-popup__field--cp' : ''}${editorType === 'transferCountry' ? ' form-popup__field--transfer' : ''}`}>
                 <label className="form-popup__label" title={header}>{header}</label>
-                {editorType === 'transferCountry' ? (
+                {isGrayed ? (
+                  <input
+                    className="form-popup__input"
+                    value={values[i]}
+                    disabled
+                    style={grayedStyle}
+                    readOnly
+                  />
+                ) : editorType === 'transferCountry' ? (
                   <InlineTransferField value={values[i]} onChange={val => update(i, val)} />
                 ) : LIST_OPTIONS[editorType] ? (
                   <select

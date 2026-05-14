@@ -6,68 +6,20 @@ import FormViewPopup from './FormViewPopup.jsx'
 import HelpPopup from './HelpPopup.jsx'
 import CountrySelectPopup from './CountrySelectPopup.jsx'
 import ListSelectPopup from './ListSelectPopup.jsx'
+import TransferListPopup from './TransferListPopup.jsx'
+import GridToolbar from './GridToolbar.jsx'
 import { FATCA_STATUSES } from '../data/fatcaStatuses.js'
 import { CRS_STATUSES } from '../data/crsStatuses.js'
 import { ACCOUNT_NUMBER_TYPES } from '../data/accountNumberTypes.js'
 import { ACCOUNT_TYPES } from '../data/accountTypes.js'
-import TransferListPopup from './TransferListPopup.jsx'
 import { FIELD_EDITOR_TYPES } from '../data/fieldEditorTypes.js'
 import { validateRows } from '../utils/localValidation.js'
+import { buildPayload, BASE_URL, VALIDATE_URL, POLL_INTERVAL_MS } from '../utils/processApi.js'
+import { isGrayableCol, isIndividualRow } from '../utils/columnRules.js'
 import rawMeta from '../data/recordMeta.json'
 
-const BASE_URL = 'http://localhost:8765'
-const VALIDATE_URL = `${BASE_URL}/fire/dataForm/validateAndProcess`
-const POLL_INTERVAL_MS = 3000
-
-// Maps column index (0-based, matching fatcaCrsModuleColumns order) to API payload field name
-const COL_TO_API = [
-  'firstName', 'lastName', 'entityName', 'dateBirth',
-  'taxResidenceCountry', 'countryIdTIN', 'countryCode',
-  'status', 'crsStatus',
-  'fixAddressBuilding', 'fixAddressStreetName', 'fixAddressFloor', 'fixAddressSuite',
-  'fixAddressCity', 'fixAddressState', 'fixAddressPostal', 'fixAddressCountryCode',
-  'freeAddress', 'freeAddressCountryCode',
-  'entityControllingPersonFirstName', 'entityControllingPersonLastName',
-  'entityControllingPersonDateBirth', 'entityControllingPersonCountryIdTIN',
-  'entityControllingPersonCountryCode', 'entityControllingPersonType',
-  'entityControllingPersonTaxResidence',
-  'entityControllingPersonFixAddressBuilding', 'entityControllingPersonFixAddressStreetName',
-  'entityControllingPersonFixAddressFloor', 'entityControllingPersonFixAddressSuite',
-  'entityControllingPersonFixAddressCity', 'entityControllingPersonFixAddressState',
-  'entityControllingPersonFixAddressPostal', 'entityControllingPersonFixAddressCountryCode',
-  'entityControllingPersonFreeAddress', 'entityControllingPersonFreeAddressCountryCode',
-  'accountNumber', 'currencyCode', 'accountBalance', 'balanceAsOfDate',
-  'accountType', 'accountNumberType', 'openingDate', 'closingDate',
-  'balanceInterest', 'balanceInterestDate',
-  'balanceGrossProceeds', 'balanceGrossProceedsDate',
-  'balanceDividends', 'balanceDividendsDate',
-  'balanceOthers', 'balanceOthersDate',
-]
-
-function buildPayload(rows, headers, module, institutionUkId, reportingYear, onlyValidate) {
-  const listDataForm = rows.map(row => {
-    const item = {
-      info: '', numberRow: row.recordId, uniqueKeyId: '',
-      entityControllingPersonUniqueKeyId: '', entityControllingPersonAddressType: '',
-      accountUniqueKeyId: '', fails: {},
-    }
-    headers.forEach((headerName, idx) => {
-      const apiField = COL_TO_API[idx]
-      if (apiField) item[apiField] = row[headerName] ?? ''
-    })
-    return item
-  })
-  return {
-    listDataForm,
-    isDeleteAll: true,
-    isFatcaModule: module === 'fatca',
-    institutionUkId,
-    reportingYear: Number(reportingYear),
-    onlyValidate,
-  }
-}
-
 const metaByRecord = Object.fromEntries(rawMeta.map(m => [m.record, m]))
+const POPUP_EDITOR_COLS = FIELD_EDITOR_TYPES
 
 ModuleRegistry.registerModules([AllCommunityModule])
 
@@ -94,20 +46,12 @@ function EditingCell({ value, onCommit, onCancel }) {
 }
 
 
-const POPUP_EDITOR_COLS = FIELD_EDITOR_TYPES
-
 export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRecords, module }) {
   const [editingCell, setEditingCell] = useState(null)
   const [popupEdit, setPopupEdit] = useState(null) // { recordId, colIdx, field, anchor }
   const [totalPages, setTotalPages] = useState(0)
-  const [showToolbar, setShowToolbar] = useState(true)
-  const [filterInput, setFilterInput] = useState('')
   const [filterText, setFilterText] = useState('')
-  const [filterMode, setFilterMode] = useState(null) // 'individuals'|'entities'|'edited'|'errors'|'selected'
-  const [searchMessage, setSearchMessage] = useState(null)
-  const [gotoValue, setGotoValue] = useState('')
-  const [showMenu, setShowMenu] = useState(false)
-  const [showConfirm, setShowConfirm] = useState(false)
+  const [filterMode, setFilterMode] = useState(null) // 'individuals'|'entities'|'edited'|'errors'
   const [showErrorsOnly, setShowErrorsOnly] = useState(false)
   const [allowFormView, setAllowFormView] = useState(false)
   const [allowSelection, setAllowSelection] = useState(false)
@@ -124,23 +68,24 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
   const [validateLoading, setValidateLoading] = useState(false)
   const [validateResult, setValidateResult] = useState(null)
   const [validationErrors, setValidationErrors] = useState(new Map()) // recordId → string[]
+  const [showConfirm, setShowConfirm] = useState(false)
   const [clearInput, setClearInput] = useState('')
   const [clearError, setClearError] = useState(false)
   const [spacing, setSpacing] = useState('comfortable')
   const [showHelp, setShowHelp] = useState(false)
+  const [hoveredRow, setHoveredRow] = useState(null)
+  const [popup, setPopup] = useState(null)      // { meta, anchor }
+  const [formPopup, setFormPopup] = useState(null) // { recordId, rowData }
 
   // Rebuilds the AG Grid theme whenever the row spacing preference changes
   const gridTheme = useMemo(
     () => themeQuartz.withParams({ rowVerticalPaddingScale: spacing === 'compact' ? 0.5 : 1 }),
     [spacing]
   )
-  const [hoveredRow, setHoveredRow] = useState(null)
-  const [popup, setPopup] = useState(null)      // { meta, anchor }
-  const [formPopup, setFormPopup] = useState(null) // { recordId, rowData }
+
   const gridApiRef = useRef(null)
   const gridWrapperRef = useRef(null)
   const topScrollRef = useRef(null)
-  const menuAnchorRef = useRef(null)
   const syncingRef = useRef(false)
   const scrollSyncCleanupRef = useRef(null)
   const allowFormViewRef = useRef(false)
@@ -148,18 +93,6 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
   // Stable refs so cell renderers always see current selection without being recreated
   const selectedIdsRef = useRef(new Set())
   const selectedRecordsRef = useRef([])
-
-  // Closes the hamburger menu when the user clicks anywhere outside it
-  useEffect(() => {
-    if (!showMenu) return
-    function handleOutsideClick(e) {
-      if (menuAnchorRef.current && !menuAnchorRef.current.contains(e.target)) {
-        setShowMenu(false)
-      }
-    }
-    document.addEventListener('mousedown', handleOutsideClick)
-    return () => document.removeEventListener('mousedown', handleOutsideClick)
-  }, [showMenu])
 
   // Runs scroll-sync cleanup when the component unmounts
   useEffect(() => () => scrollSyncCleanupRef.current?.(), [])
@@ -174,6 +107,75 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
     setSelectedCount(next.size)
     gridApiRef.current?.refreshCells({ columns: ['__checkbox__'], force: true })
   }, [])
+
+  // --- Toolbar callbacks ---
+
+  const handleSearchCommit = useCallback((text, mode) => {
+    setFilterText(text)
+    setFilterMode(mode)
+  }, [])
+
+  const handleGoToPage = useCallback((pageNum) => {
+    gridApiRef.current?.paginationGoToPage(pageNum - 1)
+  }, [])
+
+  const handleToggleFormView = useCallback(() => {
+    const next = !allowFormView
+    setAllowFormView(next)
+    allowFormViewRef.current = next
+    if (!next) {
+      hoveredRecordIdRef.current = null
+      gridApiRef.current?.refreshCells({ columns: ['recordId'], force: true })
+    }
+  }, [allowFormView])
+
+  const handleToggleSelection = useCallback(() => {
+    const next = !allowSelection
+    setAllowSelection(next)
+    if (!next) {
+      selectedIdsRef.current = new Set()
+      selectedRecordsRef.current = []
+      setSelectedCount(0)
+    }
+  }, [allowSelection])
+
+  const handleOpenDeleteDialog = useCallback(() => {
+    setShowDeleteDialog(true)
+    setDeleteInput('')
+    setDeleteError(false)
+  }, [])
+
+  const handleOpenValidateSelected = useCallback(() => {
+    setProcessMode('selected')
+    setShowProcessDialog(true)
+    setProcessInput('')
+    setProcessError(false)
+  }, [])
+
+  const handleOpenValidateAll = useCallback(() => {
+    setProcessMode('all')
+    setShowProcessDialog(true)
+    setProcessInput('')
+    setProcessError(false)
+  }, [])
+
+  const editedIds = useMemo(() => {
+    const ids = new Set()
+    for (const key of edits.keys()) ids.add(parseInt(key.split(':')[0], 10))
+    return ids
+  }, [edits])
+
+  const handleClearData = useCallback(() => {
+    if (editedIds.size === 0) {
+      onClear()
+    } else {
+      setClearInput('')
+      setClearError(false)
+      setShowConfirm(true)
+    }
+  }, [editedIds, onClear])
+
+  // --- Column definitions ---
 
   // Builds the AG Grid column definitions from the loaded headers and column types
   const colDefs = useMemo(() => {
@@ -279,9 +281,13 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
           return false
         },
         headerClass: rightAlign ? 'ag-right-aligned-header' : undefined,
-        cellStyle: (params) => ({
-          textAlign: rightAlign ? 'right' : 'left',
-        }),
+        cellStyle: (params) => {
+          const grayed = isGrayableCol(name) && isIndividualRow(params.data)
+          return {
+            textAlign: rightAlign ? 'right' : 'left',
+            ...(grayed ? { background: '#f0f0f0' } : {}),
+          }
+        },
         cellRenderer: (params) => {
           const recordId = params.data.recordId
           const isEditing = editingCell?.recordId === recordId && editingCell?.field === name
@@ -305,11 +311,7 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
     return allowSelection ? [checkboxCol, rowNumCol, ...dataCols] : [rowNumCol, ...dataCols]
   }, [gridData, editingCell, onEdit, allowSelection, handleCheckbox])
 
-  const editedIds = useMemo(() => {
-    const ids = new Set()
-    for (const key of edits.keys()) ids.add(parseInt(key.split(':')[0], 10))
-    return ids
-  }, [edits])
+  // --- Row data ---
 
   // Merges pending edits into the base rows and applies active filters
   const rowData = useMemo(() => {
@@ -375,11 +377,14 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
     return result
   }, [gridData, edits, showErrorsOnly, filterText, filterMode, editedIds, selectedCount, validationErrors])
 
+  // --- Grid event handlers ---
+
   // Puts a cell into editing mode on double-click; popup-editor columns open a floating popup
   const onCellDoubleClicked = useCallback((params) => {
     const field = params.colDef.field
     if (!field) return
     const recordId = params.data.recordId
+    if (isGrayableCol(field) && isIndividualRow(params.data)) return
     if (POPUP_EDITOR_COLS[field]) {
       const colIdx = gridData?.headers.indexOf(field) ?? -1
       const rect = params.event.target.closest('.ag-cell')?.getBoundingClientRect() ?? params.event.target.getBoundingClientRect()
@@ -471,6 +476,8 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
       gridApiRef.current?.refreshCells({ columns: ['recordId'], force: true })
     }
   }, [gridData, edits])
+
+  // --- Dialog handlers ---
 
   // Validates the delete count input and, if it matches, removes the selected records
   function handleDeleteConfirm() {
@@ -580,46 +587,6 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
   // Applies a batch of field changes from the form view popup back to the edit map
   function handleFormSave(recordId, changes) {
     changes.forEach(({ colIdx, value }) => onEdit(recordId, colIdx, value))
-  }
-
-  const FILTER_KEYWORDS = { indiv: 'individuals', entit: 'entities', organ: 'entities', edite: 'edited', error: 'errors' }
-
-  // Validates the search input (min 3 chars) and applies it as the active filter,
-  // or parses a "filter:<keyword>" prefix to activate a named filter mode.
-  function handleSearch() {
-    const trimmed = filterInput.trim()
-    if (trimmed.toLowerCase().startsWith('filter:')) {
-      const keyword = trimmed.slice(7).trim().toLowerCase().slice(0, 5)
-      const mode = FILTER_KEYWORDS[keyword]
-      if (!mode) {
-        setSearchMessage('Unknown filter. Valid: individuals, entities, organization, edited, errors')
-        return
-      }
-      setSearchMessage(null)
-      setFilterText('')
-      setFilterMode(mode)
-      return
-    }
-    setFilterMode(null)
-    if (trimmed.length < 3) {
-      setSearchMessage('Minimum 3 characters to search')
-      setFilterText('')
-      return
-    }
-    setSearchMessage(null)
-    setFilterText(trimmed)
-  }
-
-  // Navigates the grid to the page number entered in the goto input
-  function goToPage(e) {
-    e.preventDefault()
-    const api = gridApiRef.current
-    if (!api) return
-    const val = parseInt(gotoValue, 10)
-    if (!isNaN(val) && val >= 1 && val <= totalPages) {
-      api.paginationGoToPage(val - 1)
-    }
-    setGotoValue('')
   }
 
   if (!gridData) return null
@@ -818,201 +785,30 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
           )}
         </div>
       )}
-      <div className="grid-toolbar">
-        <div className="row-info-bar">
-          {hoveredRow && (
-            <span>
-              <span className="row-info-num">#{hoveredRow.num}</span>
-              {hoveredRow.text && <span className="row-info-text"> {hoveredRow.text}</span>}
-            </span>
-          )}
-        </div>
-        {allowSelection && selectedCount > 0 && (
-          <span className="selection-info">
-            <span className="selection-count">{selectedCount} selected</span>
-            <button
-              className="selection-delete-link"
-              onClick={() => { setShowDeleteDialog(true); setDeleteInput(''); setDeleteError(false) }}
-            >
-              delete
-            </button>
-          </span>
-        )}
-        {showToolbar && (
-          <div className="toolbar-controls">
-            <div className="search-form">
-              <input
-                type="text"
-                className="search-input"
-                placeholder="Search…"
-                value={filterInput}
-                onChange={e => { setFilterInput(e.target.value); setSearchMessage(null) }}
-                onKeyDown={e => e.key === 'Enter' && handleSearch()}
-              />
-              <button
-                type="button"
-                className="btn"
-                style={filterInput ? { background: '#429ae5', color: '#fff' } : { background: '#e5e7eb', color: '#9ca3af' }}
-                onClick={handleSearch}
-              >
-                Search
-              </button>
-              <button
-                type="button"
-                className="btn btn--ghost"
-                onClick={() => { setFilterInput(''); setFilterText(''); setFilterMode(null); setSearchMessage(null) }}
-              >
-                Reset
-              </button>
-            </div>
-            <div className="toolbar-separator" />
-            <form className="goto-form" onSubmit={goToPage}>
-              <label htmlFor="goto-page">Page</label>
-              <input
-                id="goto-page"
-                name="page"
-                type="number"
-                min={1}
-                max={totalPages}
-                placeholder="1"
-                className="goto-input"
-                value={gotoValue}
-                onChange={e => setGotoValue(e.target.value)}
-              />
-              <span className="goto-total">of {totalPages}</span>
-              <button
-                type="submit"
-                className="btn"
-                style={gotoValue ? { background: '#429ae5', color: '#fff' } : { background: '#e5e7eb', color: '#9ca3af' }}
-              >
-                Go
-              </button>
-            </form>
-          </div>
-        )}
-        <div className="toolbar-menu-anchor" ref={menuAnchorRef}>
-          <button
-            type="button"
-            className={`hamburger-btn${showMenu ? ' hamburger-btn--active' : ''}`}
-            aria-label="Menu"
-            onClick={() => setShowMenu(v => !v)}
-          >
-            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" aria-hidden="true">
-              <path d="M2 4.5h11M2 7.5h11M2 10.5h11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
-            </svg>
-          </button>
-          {showMenu && (
-            <div className="toolbar-menu">
-              <button
-                type="button"
-                className="toolbar-menu__item"
-                onClick={() => setShowToolbar(v => !v)}
-              >
-                <span className="toolbar-menu__check">{showToolbar ? '✓' : ''}</span>
-                Show toolbar
-              </button>
-              <button
-                type="button"
-                className="toolbar-menu__item"
-                onClick={() => setShowErrorsOnly(v => !v)}
-              >
-                <span className="toolbar-menu__check">{showErrorsOnly ? '✓' : ''}</span>
-                Show errors only
-              </button>
-              <button
-                type="button"
-                className="toolbar-menu__item"
-                onClick={() => {
-                  const next = !allowFormView
-                  setAllowFormView(next)
-                  allowFormViewRef.current = next
-                  if (!next) {
-                    hoveredRecordIdRef.current = null
-                    gridApiRef.current?.refreshCells({ columns: ['recordId'], force: true })
-                  }
-                }}
-              >
-                <span className="toolbar-menu__check">{allowFormView ? '✓' : ''}</span>
-                Allow Form view
-              </button>
-              <button
-                type="button"
-                className="toolbar-menu__item"
-                onClick={() => {
-                  const next = !allowSelection
-                  setAllowSelection(next)
-                  if (!next) {
-                    selectedIdsRef.current = new Set()
-                    selectedRecordsRef.current = []
-                    setSelectedCount(0)
-                  }
-                }}
-              >
-                <span className="toolbar-menu__check">{allowSelection ? '✓' : ''}</span>
-                Record selection mode
-              </button>
-              <div className="toolbar-menu__divider" />
-              <button
-                type="button"
-                className="toolbar-menu__item"
-                disabled={!allowSelection || selectedCount === 0}
-                onClick={() => { setShowMenu(false); setProcessMode('selected'); setShowProcessDialog(true); setProcessInput(''); setProcessError(false) }}
-              >
-                <span className="toolbar-menu__check" />
-                Validate Selected
-              </button>
-              <button
-                type="button"
-                className="toolbar-menu__item"
-                onClick={() => { setShowMenu(false); setProcessMode('all'); setShowProcessDialog(true); setProcessInput(''); setProcessError(false) }}
-              >
-                <span className="toolbar-menu__check" />
-                Validate and Process
-              </button>
-              <div className="toolbar-menu__divider" />
-              <button
-                type="button"
-                className="toolbar-menu__item"
-                onClick={() => setSpacing('comfortable')}
-              >
-                <span className="toolbar-menu__check">{spacing === 'comfortable' ? '✓' : ''}</span>
-                Comfortable mode
-              </button>
-              <button
-                type="button"
-                className="toolbar-menu__item"
-                onClick={() => setSpacing('compact')}
-              >
-                <span className="toolbar-menu__check">{spacing === 'compact' ? '✓' : ''}</span>
-                Compact mode
-              </button>
-              <div className="toolbar-menu__divider" />
-              <button
-                type="button"
-                className="toolbar-menu__item toolbar-menu__item--danger"
-                onClick={() => { setShowMenu(false); if (editedIds.size === 0) { onClear() } else { setClearInput(''); setClearError(false); setShowConfirm(true) } }}
-              >
-                <span className="toolbar-menu__check" />
-                Clear data
-              </button>
-              <div className="toolbar-menu__divider" />
-              <button
-                type="button"
-                className="toolbar-menu__item"
-                onClick={() => { setShowMenu(false); setShowHelp(true) }}
-              >
-                <span className="toolbar-menu__check" />
-                Help
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-      {(searchMessage || (filterText && rowData.length === 0) || (filterMode && rowData.length === 0)) && (
-        <div className={`search-message${searchMessage ? ' search-message--warn' : ' search-message--no-results'}`}>
-          {searchMessage || (filterMode ? `No records found for filter: ${filterMode}` : `No records found for the search text "${filterText}"`)}
-        </div>
-      )}
+      <GridToolbar
+        hoveredRow={hoveredRow}
+        allowSelection={allowSelection}
+        selectedCount={selectedCount}
+        filterText={filterText}
+        filterMode={filterMode}
+        rowCount={rowData.length}
+        totalPages={totalPages}
+        showErrorsOnly={showErrorsOnly}
+        allowFormView={allowFormView}
+        spacing={spacing}
+        editedIds={editedIds}
+        onSearchCommit={handleSearchCommit}
+        onGoToPage={handleGoToPage}
+        onShowErrorsOnlyToggle={() => setShowErrorsOnly(v => !v)}
+        onFormViewToggle={handleToggleFormView}
+        onSelectionToggle={handleToggleSelection}
+        onDeleteSelected={handleOpenDeleteDialog}
+        onValidateSelected={handleOpenValidateSelected}
+        onValidateAll={handleOpenValidateAll}
+        onSpacingChange={setSpacing}
+        onClearData={handleClearData}
+        onHelp={() => setShowHelp(true)}
+      />
       <div ref={topScrollRef} className="top-scrollbar">
         <div className="top-scrollbar-inner" />
       </div>
