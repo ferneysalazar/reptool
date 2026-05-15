@@ -265,11 +265,12 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
       },
     }
 
-    // One column definition per data header; aligns right for number/date types
+    // One column definition per data header; aligns right for numbers, center for dates
     // and renders an inline editor when the cell is in editing state
     const dataCols = headers.map((name, colIdx) => {
       const colType = colTypes[colIdx] ?? 'string'
-      const rightAlign = colType === 'number' || colType === 'date'
+      const rightAlign = colType === 'number'
+      const centerAlign = colType === 'date'
       return {
         field: name,
         headerName: name,
@@ -280,11 +281,11 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
           }
           return false
         },
-        headerClass: rightAlign ? 'ag-right-aligned-header' : undefined,
+        headerClass: rightAlign ? 'ag-right-aligned-header' : centerAlign ? 'ag-center-aligned-header' : undefined,
         cellStyle: (params) => {
           const grayed = isGrayableCol(name) && isIndividualRow(params.data)
           return {
-            textAlign: rightAlign ? 'right' : 'left',
+            textAlign: rightAlign ? 'right' : centerAlign ? 'center' : 'left',
             ...(grayed ? { background: '#f0f0f0' } : {}),
           }
         },
