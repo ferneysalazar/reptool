@@ -62,7 +62,7 @@ export default function FormViewPopup({ recordId, headers, initialValues, rowErr
             const grayedStyle = { background: '#f0f0f0', color: '#9ca3af', cursor: 'not-allowed' }
             const errorStyle = { background: '#fff1f1' }
             return (
-              <div key={i} className={`form-popup__field${isCP ? ' form-popup__field--cp' : ''}${editorType === 'transferCountry' ? ' form-popup__field--transfer' : ''}`}>
+              <div key={i} className={`form-popup__field${isCP ? ' form-popup__field--cp' : ''}${editorType === 'transferCountry' ? ' form-popup__field--transfer' : ''}`} style={hasError ? errorStyle : undefined}>
                 <label className="form-popup__label" title={header}>{header}</label>
                 {isGrayed ? (
                   <input
