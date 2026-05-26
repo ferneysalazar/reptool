@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useMemo } from 'react'
 import { FIELD_EDITOR_TYPES } from '../data/fieldEditorTypes.js'
 import { COUNTRIES } from '../data/countries.js'
 import { FATCA_STATUSES } from '../data/fatcaStatuses.js'
@@ -7,6 +7,7 @@ import { ACCOUNT_TYPES } from '../data/accountTypes.js'
 import { ACCOUNT_NUMBER_TYPES } from '../data/accountNumberTypes.js'
 import InlineTransferField from './InlineTransferField.jsx'
 import { AH_FIRST_NAME, AH_LAST_NAME, isGrayableCol } from '../utils/columnRules.js'
+import { getFieldsForServerError } from '../utils/serverErrorFields.js'
 
 const COUNTRY_OPTIONS = COUNTRIES.map(c => ({ value: c.code, label: `${c.code} - ${c.name}` }))
 
@@ -18,7 +19,7 @@ const LIST_OPTIONS = {
   accountNumberType: ACCOUNT_NUMBER_TYPES,
 }
 
-export default function FormViewPopup({ recordId, headers, initialValues, onSave, onClose }) {
+export default function FormViewPopup({ recordId, headers, initialValues, rowErrors = [], onSave, onClose }) {
   const [values, setValues] = useState(() => headers.map(h => initialValues[h] ?? ''))
 
   const firstNameIdx = headers.indexOf(AH_FIRST_NAME)
@@ -26,6 +27,12 @@ export default function FormViewPopup({ recordId, headers, initialValues, onSave
   const isIndividual =
     (firstNameIdx >= 0 && String(values[firstNameIdx] ?? '').trim() !== '') ||
     (lastNameIdx >= 0 && String(values[lastNameIdx] ?? '').trim() !== '')
+
+  const errorFields = useMemo(() => {
+    const s = new Set()
+    rowErrors.forEach(err => { for (const f of getFieldsForServerError(err)) s.add(f) })
+    return s
+  }, [rowErrors])
 
   function update(i, val) {
     setValues(v => { const next = [...v]; next[i] = val; return next })
@@ -51,7 +58,9 @@ export default function FormViewPopup({ recordId, headers, initialValues, onSave
             const editorType = FIELD_EDITOR_TYPES[header]
             const isCP = header.startsWith('CP ')
             const isGrayed = isIndividual && isGrayableCol(header)
+            const hasError = !isGrayed && errorFields.has(header)
             const grayedStyle = { background: '#f0f0f0', color: '#9ca3af', cursor: 'not-allowed' }
+            const errorStyle = { background: '#fff1f1' }
             return (
               <div key={i} className={`form-popup__field${isCP ? ' form-popup__field--cp' : ''}${editorType === 'transferCountry' ? ' form-popup__field--transfer' : ''}`}>
                 <label className="form-popup__label" title={header}>{header}</label>
@@ -70,8 +79,9 @@ export default function FormViewPopup({ recordId, headers, initialValues, onSave
                     className="form-popup__select"
                     value={values[i]}
                     onChange={e => update(i, e.target.value)}
+                    style={hasError ? errorStyle : undefined}
                   >
-                    <option value="">— select —</option>
+                    <option value="">— Clear value —</option>
                     {LIST_OPTIONS[editorType].map(opt => (
                       <option key={opt.value} value={opt.value}>{opt.label}</option>
                     ))}
@@ -81,6 +91,7 @@ export default function FormViewPopup({ recordId, headers, initialValues, onSave
                     className="form-popup__input"
                     value={values[i]}
                     onChange={e => update(i, e.target.value)}
+                    style={hasError ? errorStyle : undefined}
                   />
                 )}
               </div>

@@ -13,9 +13,9 @@ import { CRS_STATUSES } from '../data/crsStatuses.js'
 import { ACCOUNT_NUMBER_TYPES } from '../data/accountNumberTypes.js'
 import { ACCOUNT_TYPES } from '../data/accountTypes.js'
 import { FIELD_EDITOR_TYPES } from '../data/fieldEditorTypes.js'
-import { validateRows } from '../utils/localValidation.js'
 import { buildPayload, BASE_URL, VALIDATE_URL, POLL_INTERVAL_MS } from '../utils/processApi.js'
 import { isGrayableCol, isIndividualRow } from '../utils/columnRules.js'
+import { getFieldsForServerError } from '../utils/serverErrorFields.js'
 import rawMeta from '../data/recordMeta.json'
 
 const metaByRecord = Object.fromEntries(rawMeta.map(m => [m.record, m]))
@@ -96,6 +96,12 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
 
   // Runs scroll-sync cleanup when the component unmounts
   useEffect(() => () => scrollSyncCleanupRef.current?.(), [])
+
+  // AG Grid caches cellStyle per cell and won't re-evaluate it when __validationErrors__
+  // changes (it's not a column field), so force a full refresh after each error update.
+  useEffect(() => {
+    gridApiRef.current?.refreshCells({ force: true })
+  }, [validationErrors])
 
   // Toggles a row's selection state, refreshes the checkbox column, and updates the counter
   const handleCheckbox = useCallback((id, checked) => {
@@ -284,9 +290,12 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
         headerClass: rightAlign ? 'ag-right-aligned-header' : centerAlign ? 'ag-center-aligned-header' : undefined,
         cellStyle: (params) => {
           const grayed = isGrayableCol(name) && isIndividualRow(params.data)
+          const errs = params.data.__validationErrors__
+          const hasFieldError = Array.isArray(errs) && errs.some(e => getFieldsForServerError(e).has(name))
           return {
             textAlign: rightAlign ? 'right' : centerAlign ? 'center' : 'left',
             ...(grayed ? { background: '#f0f0f0' } : {}),
+            ...(hasFieldError ? { background: '#fff1f1' } : {}),
           }
         },
         cellRenderer: (params) => {
@@ -376,7 +385,7 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
     }
 
     return result
-  }, [gridData, edits, showErrorsOnly, filterText, filterMode, editedIds, selectedCount, validationErrors])
+  }, [gridData, edits, showErrorsOnly, filterText, filterMode, editedIds, validationErrors])
 
   // --- Grid event handlers ---
 
@@ -507,17 +516,6 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
       setProcessError(true)
       return
     }
-    // Run local validation before hitting the backend
-    const localCheck = validateRows(targetRows, gridData.headers, gridData.colTypes ?? [])
-    if (!localCheck.valid) {
-      setShowProcessDialog(false)
-      setProcessInput('')
-      setProcessError(false)
-      setValidationErrors(localCheck.errors)
-      setValidateResult({ phase: 'localError', errorCount: localCheck.errors.size })
-      return
-    }
-
     setShowProcessDialog(false)
     setProcessInput('')
     setProcessError(false)
@@ -526,7 +524,7 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
     setValidationErrors(new Map())
 
     try {
-      const payload = buildPayload(targetRows, gridData.headers, module, institutionUkId, reportingYear, isSelected)
+      const payload = buildPayload(targetRows, gridData.headers, gridData.colTypes ?? [], module, institutionUkId, reportingYear, isSelected)
       console.log('[validateAndProcess] mode:', processMode, 'rows:', targetRows.length, 'payload:', payload)
 
       const res = await fetch(VALIDATE_URL, {
@@ -762,16 +760,14 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
           recordId={formPopup.recordId}
           headers={gridData.headers}
           initialValues={formPopup.rowData}
+          rowErrors={formPopup.rowData.__validationErrors__ ?? []}
           onSave={handleFormSave}
           onClose={() => setFormPopup(null)}
         />
       )}
       {showHelp && <HelpPopup onClose={() => setShowHelp(false)} />}
       {validateResult && (
-        <div className={`validate-result-bar${validateResult.phase === 'localError' || validateResult.phase === 'error' || (validateResult.phase === 'done' && validateResult.errors?.length > 0) ? ' validate-result-bar--error' : ''}`}>
-          {validateResult.phase === 'localError' && (
-            <span>✗ Local validation failed — {validateResult.errorCount} record{validateResult.errorCount !== 1 ? 's have' : ' has'} invalid values (see highlighted rows)</span>
-          )}
+        <div className={`validate-result-bar${validateResult.phase === 'error' || (validateResult.phase === 'done' && validateResult.errors?.length > 0) ? ' validate-result-bar--error' : ''}`}>
           {validateResult.phase === 'sending' && <span>Sending to server…</span>}
           {validateResult.phase === 'polling' && <span>Processing… polling process #{validateResult.processId}</span>}
           {validateResult.phase === 'done' && validateResult.errors.length === 0 && (
@@ -781,7 +777,7 @@ export default function DataGrid({ gridData, edits, onEdit, onClear, onDeleteRec
             <span>✗ {validateResult.onlyValidate ? 'Validation' : 'Process'} completed — some issues found in {validateResult.errors.length} record{validateResult.errors.length !== 1 ? 's' : ''} (see grid)</span>
           )}
           {validateResult.phase === 'error' && <span>✗ {validateResult.message}</span>}
-          {(validateResult.phase === 'done' || validateResult.phase === 'error' || validateResult.phase === 'localError') && (
+          {(validateResult.phase === 'done' || validateResult.phase === 'error') && (
             <button className="btn btn--ghost" style={{ marginLeft: 12, padding: '2px 10px', fontSize: 12 }} onClick={() => setValidateResult(null)}>Dismiss</button>
           )}
         </div>
