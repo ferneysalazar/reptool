@@ -67,7 +67,8 @@ node vindexrl_scraper.js <id> --max=20                         # quick trial
 Output:
 
 ```
-results/index.html                     the initial page itself (with several docbases: a list of them)
+results/index_{id}.html                the initial page itself (one per starting docbase)
+results/index.html                     list of the starting docbases, only when there are several
 results/a1/a159b132-….html             one file per document (subfolder = first 2 chars of id)
 results/1a/1aeba296-…_files/p001.jpg   page images of a PDF document
 results/assets/                        vrl-document.css, header logo

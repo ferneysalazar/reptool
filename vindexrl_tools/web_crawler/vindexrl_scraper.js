@@ -30,6 +30,7 @@ export function hms(seconds) {
   return (h ? `${h}:` : '') + `${mm}:${String(r).padStart(2, '0')}`;
 }
 export const docFile = (id) => `${id.slice(0, 2)}/${id}.html`;
+export const indexFile = (id) => `index_${id}.html`;
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 
 /** Accepts a docbase URL (…/documents/{id}/view?…) or a bare id. */
@@ -106,7 +107,7 @@ window.addEventListener('message', function (e) {
 
 /**
  * Copy of a saved page ({2}/{id}.html) that works from the output root, as
- * index.html: ../x → x, and a PDF's {id}_files/… → {2}/{id}_files/…
+ * index_{id}.html: ../x → x, and a PDF's {id}_files/… → {2}/{id}_files/…
  */
 export function rootPage(html, id) {
   return html
@@ -283,29 +284,30 @@ export async function scrape(starts, {
     await browser.close();
   }
 
-  // index.html: the initial page itself. With several starting docbases (or if
-  // the only one could not be saved), a list of links to them.
-  let index = null;
-  if (startIds.size === 1) {
-    const [id] = startIds;
+  // index_{id}.html: each initial page itself, in the output root. With several
+  // starting docbases, index.html is also written: a list of links to them.
+  const indexes = [];
+  for (const id of startIds) {
     const html = await fs.readFile(path.join(out, docFile(id)), 'utf8').catch(() => null);
-    if (html !== null) index = rootPage(html, id);
+    if (html === null) continue; // not saved: reported in failed.json
+    await fs.writeFile(path.join(out, indexFile(id)), rootPage(html, id));
+    indexes.push(indexFile(id));
   }
-  if (index === null) {
+  if (startIds.size > 1) {
     const list = starts.map((s) => {
       const name = s.name || meta.get(s.id)?.summary || meta.get(s.id)?.docname || s.id;
-      return `<li><a href="${docFile(s.id)}">${esc(name)}</a></li>`;
+      return `<li><a href="${indexes.includes(indexFile(s.id)) ? indexFile(s.id) : docFile(s.id)}">${esc(name)}</a></li>`;
     }).join('\n');
-    index = `<!DOCTYPE html>
+    await fs.writeFile(path.join(out, 'index.html'), `<!DOCTYPE html>
 <html lang="es"><head><meta charset="UTF-8"><title>Normograma por Procesos</title>
 <style>body{font-family:sans-serif;max-width:800px;margin:40px auto;color:#1e2d4a}li{margin:6px 0}a{color:#1a5276}</style></head>
 <body><h1>Normograma por Procesos</h1><ul>
 ${list}
 </ul></body></html>
-`;
+`);
+    indexes.unshift('index.html');
   }
-  await fs.writeFile(path.join(out, 'index.html'), index);
-  return { saved, kept, failed, skipped, beyondDepth, stopped: stopping, pending: queue.length, total: seen.size };
+  return { index: indexes[0], saved, kept, failed, skipped, beyondDepth, stopped: stopping, pending: queue.length, total: seen.size };
 }
 
 const USAGE = `Usage: node vindexrl_scraper.js <docbase url or id>... [options]
@@ -351,7 +353,7 @@ async function main() {
   if (r.skipped) console.log(`${r.skipped} more document(s) found but skipped by --max.`);
   if (r.beyondDepth) console.log(`${r.beyondDepth} link(s) to documents beyond --depth were not followed.`);
   if (r.stopped) console.log(`Stopped by Ctrl+C with ${r.pending} document(s) still queued: run the same command again to continue.`);
-  console.log(`Open: ${path.join(out, 'index.html')}`);
+  if (r.index) console.log(`Open: ${path.join(out, r.index)}`);
   if (r.failed.length) {
     console.log(`Failed (also in failed.json; run again to retry them):`);
     r.failed.forEach((f) => console.log(`  ${f.id}: ${f.error}`));
