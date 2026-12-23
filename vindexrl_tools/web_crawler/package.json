@@ -1,0 +1,16 @@
+{
+  "name": "web-crawler",
+  "version": "1.0.0",
+  "description": "Crawls a site's /documents/{id} pages into a locally browsable folder",
+  "main": "crawler.js",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node crawler.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "parse5": "^8.1.1",
+    "playwright": "^1.61.1"
+  }
+}
